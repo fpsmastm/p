@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Boost City - Multiplayer Client</title>
+<style>
+  :root {
+    --bg: #0e0f13;
+    --panel: #181a21;
+    --accent: #4f8cff;
+    --text: #e8e8ec;
+    --muted: #8a8d98;
+    --good: #37d67a;
+    --bad: #ff5c5c;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  #app { display: flex; height: 100%; }
+  #sidebar {
+    width: 300px; flex-shrink: 0;
+    background: var(--panel);
+    border-right: 1px solid #262833;
+    padding: 16px; display: flex; flex-direction: column; gap: 14px;
+    overflow-y: auto;
+  }
+  h1 { font-size: 16px; margin: 0 0 4px; }
+  h2 { font-size: 12px; margin: 0; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  #status { font-size: 13px; }
+  #status.connected { color: var(--good); }
+  #status.disconnected { color: var(--bad); }
+  #status.connecting { color: #e0b03a; }
+  label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 4px; }
+  input[type=text], input[type=number] {
+    width: 100%; padding: 8px; border-radius: 6px;
+    border: 1px solid #2d2f3a; background: #10121a; color: var(--text);
+    font-size: 14px;
+  }
+  button {
+    padding: 10px 14px; border-radius: 6px; border: none;
+    background: var(--accent); color: white; font-weight: 600;
+    cursor: pointer; font-size: 14px;
+  }
+  button:disabled { background: #333646; color: #777; cursor: not-allowed; }
+  button.secondary { background: #262833; }
+  button.danger { background: #3a2230; color: var(--bad); }
+  hr { border: none; border-top: 1px solid #262833; margin: 2px 0; }
+  #playerList { list-style: none; margin: 0; padding: 0; font-size: 13px; max-height: 160px; overflow-y: auto; }
+  #playerList li {
+    padding: 6px 8px; border-radius: 4px; margin-bottom: 4px;
+    background: #10121a; display: flex; justify-content: space-between;
+  }
+  #playerList li.me { outline: 1px solid var(--accent); }
+  #playerList li.bot { color: var(--muted); }
+  #log {
+    flex: 1; min-height: 90px; max-height: 160px; overflow-y: auto;
+    background: #10121a; border-radius: 6px; padding: 8px;
+    font-size: 11px; color: var(--muted); font-family: monospace;
+  }
+  #gamePane {
+    flex: 1; position: relative; background: #000;
+    display: flex; align-items: center; justify-content: center;
+  }
+  #gamePane iframe { width: 100%; height: 100%; border: none; display: block; }
+  #gameNote {
+    position: absolute; top: 10px; left: 10px; right: 10px;
+    font-size: 12px; color: var(--muted); background: rgba(0,0,0,0.55);
+    padding: 8px 10px; border-radius: 6px; pointer-events: none;
+  }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="sidebar">
+    <div>
+      <h1>Boost City Client</h1>
+      <div id="status" class="disconnected">Disconnected</div>
+    </div>
+
+    <div>
+      <label for="serverUrl">Server URL</label>
+      <input type="text" id="serverUrl" value="wss://boostcity-mp.catboxfat.workers.dev/ws">
+    </div>
+
+    <div>
+      <label for="roomInput">Room code</label>
+      <input type="text" id="roomInput" value="main">
+    </div>
+
+    <div>
+      <label for="nameInput">Your name</label>
+      <input type="text" id="nameInput" value="Player">
+    </div>
+
+    <div class="row">
+      <button id="connectBtn">Connect</button>
+      <button id="disconnectBtn" class="secondary" disabled>Disconnect</button>
+    </div>
+
+    <button id="spawnBtn" disabled>Spawn (me)</button>
+
+    <hr>
+
+    <div>
+      <h2>Spawn multiple players</h2>
+      <label for="botCount">Number of players to spawn</label>
+      <div class="row">
+        <input type="number" id="botCount" value="5" min="1" max="200">
+        <button id="spawnBotsBtn">Spawn</button>
+      </div>
+      <div style="margin-top:8px;">
+        <button id="disconnectBotsBtn" class="danger" disabled>Disconnect all spawned players</button>
+      </div>
+    </div>
+
+    <hr>
+
+    <div>
+      <label>Players (<span id="playerCount">0</span>)</label>
+      <ul id="playerList"></ul>
+    </div>
+
+    <div style="flex:1; display:flex; flex-direction:column;">
+      <label>Log</label>
+      <div id="log"></div>
+    </div>
+  </div>
+
+  <div id="gamePane">
+    <div id="gameNote">
+      This pane loads the actual Boost City game build (from /game/index.html next to this file).
+      It runs independently and is not wired to the connect/spawn panel on the left.
+      Needs to be served over http/https (not opened as a local file) to load correctly.
+    </div>
+    <iframe id="gameFrame" src="game/index.html" allow="autoplay; fullscreen; gamepad; xr-spatial-tracking"></iframe>
+  </div>
+</div>
+
+<script>
+/* ============================================================
+   EDITABLE PROTOCOL SECTION
+   ------------------------------------------------------------
+   Assumed JSON convention (edit if your server differs):
+
+     Outgoing (client -> server):
+       { type: "spawn", name: "<name>", room: "<roomCode>" }
+       { type: "move",  x: <num>, y: <num> }
+
+     Incoming (server -> client):
+       { type: "welcome", id }
+       { type: "state", players: [ { id, name, x, y }, ... ] }
+       { type: "spawn", id, name, x, y }
+       { type: "move",  id, x, y }
+       { type: "leave", id }
+
+   MULTIPLE PLAYERS:
+   Most multiplayer servers tie one player to one connection, so
+   "spawning N players" opens N separate WebSocket connections,
+   each sending its own spawn message. If your server instead
+   supports spawning multiple characters over a single connection
+   (e.g. a "spawn_npc" message type), tell me the correct message
+   shape and I'll switch this to use a single socket instead.
+   ============================================================ */
+
+const players = {}; // id (or local temp id) -> {id, name, x, y}
+let mainSocket = null;   // the "me" connection
+let myId = null;
+let myName = "Player";
+let myRoom = "main";
+
+const botSockets = []; // { socket, tempId, name }
+let botCounter = 0;
+
+const el = {
+  status: document.getElementById('status'),
+  serverUrl: document.getElementById('serverUrl'),
+  roomInput: document.getElementById('roomInput'),
+  nameInput: document.getElementById('nameInput'),
+  connectBtn: document.getElementById('connectBtn'),
+  disconnectBtn: document.getElementById('disconnectBtn'),
+  spawnBtn: document.getElementById('spawnBtn'),
+  botCount: document.getElementById('botCount'),
+  spawnBotsBtn: document.getElementById('spawnBotsBtn'),
+  disconnectBotsBtn: document.getElementById('disconnectBotsBtn'),
+  playerList: document.getElementById('playerList'),
+  playerCount: document.getElementById('playerCount'),
+  log: document.getElementById('log'),
+};
+
+function log(msg) {
+  const line = document.createElement('div');
+  line.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+  el.log.appendChild(line);
+  el.log.scrollTop = el.log.scrollHeight;
+}
+
+function setStatus(state, text) {
+  el.status.className = state;
+  el.status.textContent = text;
+}
+
+function buildUrl() {
+  const base = el.serverUrl.value.trim();
+  const room = el.roomInput.value.trim() || 'main';
+  if (!base) return null;
+  const sep = base.includes('?') ? '&' : '?';
+  return `${base}${sep}room=${encodeURIComponent(room)}`;
+}
+
+function escapeHtml(str) {
+  const div = document.createElement('div');
+  div.textContent = str;
+  return div.innerHTML;
+}
+
+function renderPlayerList() {
+  el.playerList.innerHTML = '';
+  const ids = Object.keys(players);
+  el.playerCount.textContent = ids.length;
+  for (const id of ids) {
+    const p = players[id];
+    const li = document.createElement('li');
+    if (id === myId) li.classList.add('me');
+    if (p.isBot) li.classList.add('bot');
+    const tag = id === myId ? 'you' : (p.isBot ? 'bot' : '');
+    li.innerHTML = `<span>${escapeHtml(p.name || id)}</span><span>${tag}</span>`;
+    el.playerList.appendChild(li);
+  }
+}
+
+// ---------- shared message handling (used by main + bot sockets) ----------
+function handleMessage(msg, ctx) {
+  if (!msg || typeof msg !== 'object') return;
+
+  switch (msg.type) {
+    case 'welcome':
+      if (ctx.isMain) {
+        myId = msg.id;
+        log('Assigned my id: ' + myId);
+      } else {
+        ctx.serverId = msg.id;
+        if (players[ctx.tempId]) {
+          players[msg.id] = players[ctx.tempId];
+          delete players[ctx.tempId];
+        }
+      }
+      renderPlayerList();
+      break;
+
+    case 'state':
+      if (Array.isArray(msg.players)) {
+        for (const p of msg.players) {
+          if (!players[p.id]) players[p.id] = {};
+          Object.assign(players[p.id], p);
+        }
+        renderPlayerList();
+      }
+      break;
+
+    case 'spawn':
+      if (!players[msg.id]) players[msg.id] = {};
+      Object.assign(players[msg.id], { id: msg.id, name: msg.name, x: msg.x ?? 0, y: msg.y ?? 0 });
+      if (!ctx.isMain) players[msg.id].isBot = true;
+      renderPlayerList();
+      break;
+
+    case 'move':
+      if (players[msg.id]) {
+        players[msg.id].x = msg.x;
+        players[msg.id].y = msg.y;
+      }
+      break;
+
+    case 'leave':
+      delete players[msg.id];
+      renderPlayerList();
+      break;
+
+    default:
+      break;
+  }
+}
+
+function sendRaw(socket, obj, label) {
+  if (!socket || socket.readyState !== WebSocket.OPEN) {
+    log(`[${label}] Cannot send, not connected.`);
+    return;
+  }
+  const str = JSON.stringify(obj);
+  socket.send(str);
+  log(`[${label}] SEND: ${str}`);
+}
+
+// ---------- main "me" connection ----------
+function connect() {
+  const url = buildUrl();
+  if (!url) { log('No server URL set.'); return; }
+
+  myName = el.nameInput.value.trim() || 'Player';
+  myRoom = el.roomInput.value.trim() || 'main';
+
+  setStatus('connecting', 'Connecting...');
+  el.connectBtn.disabled = true;
+
+  let socket;
+  try {
+    socket = new WebSocket(url);
+  } catch (e) {
+    log('Failed to create WebSocket: ' + e.message);
+    setStatus('disconnected', 'Disconnected');
+    el.connectBtn.disabled = false;
+    return;
+  }
+  mainSocket = socket;
+
+  socket.addEventListener('open', () => {
+    setStatus('connected', 'Connected');
+    el.disconnectBtn.disabled = false;
+    el.spawnBtn.disabled = false;
+    log('[me] WebSocket connected to room "' + myRoom + '".');
+  });
+
+  socket.addEventListener('message', (event) => {
+    log('[me] RECV: ' + (typeof event.data === 'string' ? event.data : '[binary data]'));
+    if (typeof event.data === 'string') {
+      let msg;
+      try { msg = JSON.parse(event.data); } catch (e) { return; }
+      handleMessage(msg, { isMain: true });
+    }
+  });
+
+  socket.addEventListener('close', (event) => {
+    setStatus('disconnected', `Disconnected (code ${event.code})`);
+    log('[me] WebSocket closed: code=' + event.code);
+    resetConnectionUI();
+  });
+
+  socket.addEventListener('error', () => {
+    log('[me] WebSocket error (see browser console).');
+  });
+}
+
+function disconnect() {
+  if (mainSocket) mainSocket.close(1000, 'User disconnected');
+}
+
+function resetConnectionUI() {
+  el.connectBtn.disabled = false;
+  el.disconnectBtn.disabled = true;
+  el.spawnBtn.disabled = true;
+  mainSocket = null;
+  myId = null;
+}
+
+function sendSpawn() {
+  sendRaw(mainSocket, { type: 'spawn', name: myName, room: myRoom }, 'me');
+}
+
+// ---------- bot (extra player) connections ----------
+function spawnBots(count) {
+  const url = buildUrl();
+  if (!url) { log('No server URL set.'); return; }
+  const room = el.roomInput.value.trim() || 'main';
+  const baseName = (el.nameInput.value.trim() || 'Player');
+
+  for (let i = 0; i < count; i++) {
+    botCounter += 1;
+    const n = botCounter;
+    const tempId = 'bot-temp-' + n;
+    const name = `${baseName} Bot ${n}`;
+    const label = `bot${n}`;
+
+    players[tempId] = { id: tempId, name, x: 0, y: 0, isBot: true };
+    renderPlayerList();
+
+    let socket;
+    try {
+      socket = new WebSocket(url);
+    } catch (e) {
+      log(`[${label}] Failed to create WebSocket: ${e.message}`);
+      delete players[tempId];
+      renderPlayerList();
+      continue;
+    }
+
+    const ctx = { isMain: false, tempId, serverId: null };
+
+    socket.addEventListener('open', () => {
+      log(`[${label}] connected, spawning as "${name}"`);
+      sendRaw(socket, { type: 'spawn', name, room }, label);
+    });
+
+    socket.addEventListener('message', (event) => {
+      if (typeof event.data === 'string') {
+        let msg;
+        try { msg = JSON.parse(event.data); } catch (e) { return; }
+        handleMessage(msg, ctx);
+      }
+    });
+
+    socket.addEventListener('close', (event) => {
+      log(`[${label}] closed (code ${event.code})`);
+      const key = ctx.serverId || ctx.tempId;
+      delete players[key];
+      renderPlayerList();
+    });
+
+    socket.addEventListener('error', () => {
+      log(`[${label}] WebSocket error (see console).`);
+    });
+
+    botSockets.push({ socket, ctx, name });
+  }
+
+  el.disconnectBotsBtn.disabled = botSockets.length === 0;
+}
+
+function disconnectAllBots() {
+  for (const b of botSockets) {
+    try { b.socket.close(1000, 'Bot disconnected'); } catch (e) { /* ignore */ }
+  }
+  botSockets.length = 0;
+  el.disconnectBotsBtn.disabled = true;
+}
+
+el.connectBtn.addEventListener('click', connect);
+el.disconnectBtn.addEventListener('click', disconnect);
+el.spawnBtn.addEventListener('click', sendSpawn);
+
+el.spawnBotsBtn.addEventListener('click', () => {
+  const n = Math.max(1, Math.min(200, parseInt(el.botCount.value, 10) || 1));
+  spawnBots(n);
+});
+
+el.disconnectBotsBtn.addEventListener('click', disconnectAllBots);
+</script>
+</body>
+</html>
